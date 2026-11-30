@@ -129,7 +129,10 @@ export class Finalizer {
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
       '-c:a', 'aac',
       '-movflags', '+faststart',
-      '-enc_time_base:v', 'demux', '-fps_mode:v', 'passthrough'
+      // A numeric source time base also works with the older macOS encoder.
+      // The TS clock is 90 kHz; retain the encoder default on legacy inputs.
+      ...(!listPath.endsWith('.txt') ? ['-enc_time_base:v', '1:90000'] : []),
+      '-fps_mode:v', 'passthrough'
     ], signal, 'ffmpeg')
   }
 
