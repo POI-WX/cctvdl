@@ -22,15 +22,15 @@ describe('栏目时间范围扫描 (e2e, 仅元数据)', () => {
   }, 90_000)
 
   it('VIDA 列表来源的长期节目仍按月份扫描', async () => {
-    const program = await browse.resolveColumnInfo('https://jishi.cctv.com/2015/03/03/VIDA1425372752043217.shtml')
+    const program = await browse.resolveColumnInfo('https://ent.cctv.com/2015/07/21/VIDA1437462909085973.shtml')
     expect(program.kind).toBe('column')
     expect(program.listSource?.type).toBe('album')
-    const result = await scanMonths(['201503'], month => browse.getAlbumVideoList(
+    const result = await scanMonths(['201506'], month => browse.getAlbumVideoList(
       program.listSource!.id, month, program.listSource!.serviceId
     ))
     expect(result.failedMonths).toEqual([])
     expect(result.videos.length).toBeGreaterThan(0)
-    expect(result.videos.every(video => video.time.startsWith('2015-03'))).toBe(true)
+    expect(result.videos.every(video => video.time.startsWith('2015-06'))).toBe(true)
   }, 90_000)
 
   it('开启片段时扫描历史栏目仍包含该月片段', async () => {

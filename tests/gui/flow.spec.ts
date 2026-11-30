@@ -132,18 +132,18 @@ test.describe('真实用户流程', () => {
     await expect(page.locator('.selected-video-group-name', { hasText: /跟着唐诗去旅行|唐诗/ })).toBeVisible()
   })
 
-  test('跨 TOPC 的 VIDA 长期节目仍显示月份和下载本月', async () => {
+  test('历史 VIDA 栏目仍显示月份和下载本月', async () => {
     test.setTimeout(60000)
     const importInput = page.locator('.import-row input')
-    await importInput.fill('https://jishi.cctv.com/2015/03/03/VIDA1425372752043217.shtml')
+    await importInput.fill('https://ent.cctv.com/2015/07/21/VIDA1437462909085973.shtml')
     await importInput.press('Enter')
-    await expect(page.locator('.program-item', { hasText: '上海纪实《档案》' })).toBeVisible({ timeout: 30000 })
+    await expect(page.locator('.program-item', { hasText: '文化十分' })).toBeVisible({ timeout: 30000 })
 
     const monthInput = page.locator('.month-row input')
     await expect(monthInput).toBeVisible()
-    await monthInput.fill('2015-03')
+    await monthInput.fill('2015-06')
     await monthInput.press('Enter')
-    await expect(page.locator('.video-item', { hasText: /四平之战/ }).first()).toBeVisible({ timeout: 30000 })
+    await expect(page.locator('.video-item', { hasText: /文化十分.*20150622/ }).first()).toBeVisible({ timeout: 30000 })
     if (await page.locator('.footer-selection-count').count()) {
       await page.getByRole('button', { name: '更多下载方式' }).click()
       await expect(page.getByText(/下载本月全部/)).toBeVisible()
@@ -160,20 +160,23 @@ test.describe('真实用户流程', () => {
     await expect(page.locator('.video-item').first()).toBeVisible({ timeout: 30000 })
 
     const bounds = await page.evaluate(async () => {
-      const program = (await window.cctvdlApi.getPrograms()).find(p => p.name.includes('档案'))
-      if (!program) throw new Error('档案栏目未导入')
+      const program = (await window.cctvdlApi.getPrograms()).find(p => p.name.includes('文化十分'))
+      if (!program) throw new Error('文化十分栏目未导入')
       return window.cctvdlApi.getProgramMonthBounds(program)
     })
-    expect(bounds).toEqual({ earliest: '201503', latest: '201906' })
+    expect(bounds.earliest).toBe('201506')
+    // This column is still airing; the latest month advances with new episodes.
+    expect(bounds.latest).toMatch(/^\d{6}$/)
+    expect(Number(bounds.latest)).toBeGreaterThanOrEqual(201906)
 
     await monthInput.blur()
     await expect(page.locator('.earliest-month-btn')).toBeEnabled({ timeout: 30000 })
     await page.locator('.earliest-month-btn').click()
-    await expect(monthInput).toHaveValue('2015年3月')
-    await expect(page.locator('.video-item', { hasText: /四平之战/ }).first()).toBeVisible({ timeout: 30000 })
+    await expect(monthInput).toHaveValue('2015年6月')
+    await expect(page.locator('.video-item', { hasText: /文化十分.*20150622/ }).first()).toBeVisible({ timeout: 30000 })
 
     await page.locator('.latest-month-btn').click()
-    await expect(monthInput).toHaveValue('2019年6月')
+    await expect(monthInput).toHaveValue(`${bounds.latest.slice(0, 4)}年${Number(bounds.latest.slice(4))}月`)
     await expect(page.locator('.video-item').first()).toBeVisible({ timeout: 30000 })
   })
 

@@ -81,7 +81,7 @@ describe('CCTV API smoke', () => {
     expect(fourKList.length).toBeGreaterThan(1)
     expect(fourKList.some(v => v.title.includes('第5集'))).toBe(true)
 
-    const drama = await browse.resolveColumnInfo('https://tv.cctv.com/2026/06/12/VIDElk5c6FRjXLZhcppxIHhL260612.shtml')
+    const drama = await browse.resolveColumnInfo('https://tv.cctv.com/2026/11/01/VIDEjCjCb4WyllsMCitemZv0261101.shtml')
     expect(drama.kind).toBe('album')
     expect(drama.serviceId).toBe('tvcctv')
     const dramaList = await browse.getAlbumVideoList(drama.columnId, '', drama.serviceId)
@@ -113,7 +113,9 @@ describe('CCTV API smoke', () => {
     expect(videos.length).toBeGreaterThan(1)
   }, 60_000)
 
-  it('keeps a legacy VIDA archive with changed TOPC as a monthly column', async () => {
+  // 2026-11-29: 《档案》首页和两期样例均跳转到央视错误页；VIDA 正片及片段列表均为空。
+  // 仅停用这个依赖旧片源的联网用例。入口及列表恢复后可重新启用；离线迁移测试继续运行。
+  it.skip('keeps a legacy VIDA archive with changed TOPC as a monthly column', async () => {
     const info = await browse.resolveColumnInfo(
       'https://jishi.cctv.com/2015/03/03/VIDA1425372752043217.shtml?open_source=weibo_search'
     )
@@ -135,14 +137,33 @@ describe('CCTV API smoke', () => {
     expect(newEpisode).toMatchObject({ columnId: info.columnId, kind: 'column', listSource: info.listSource })
   }, 60_000)
 
+  it('keeps a legacy VIDA overview as a monthly column', async () => {
+    const info = await browse.resolveColumnInfo(
+      'https://ent.cctv.com/2015/07/21/VIDA1437462909085973.shtml'
+    )
+    expect(info).toMatchObject({
+      name: '文化十分',
+      kind: 'column',
+      listSource: { type: 'album', id: 'VIDA1437462909085973', serviceId: 'tvcctv' }
+    })
+    const june2015 = await browse.getAlbumVideoList('VIDA1437462909085973', '201506')
+    expect(june2015.some(v => v.guid === 'dc99ce8af73a4fed88814cf5d0d8e529')).toBe(true)
+    expect(june2015.every(v => v.time.startsWith('2015-06'))).toBe(true)
+    const june2019 = await browse.getAlbumVideoList('VIDA1437462909085973', '201906')
+    expect(june2019.length).toBeGreaterThan(0)
+    expect(june2019.every(v => v.time.startsWith('2019-06'))).toBe(true)
+  }, 60_000)
+
   it('upstream #99: resolves the legacy sports page and its 2011 archive', async () => {
     const info = await browse.resolveColumnInfo(
       'https://sports.cctv.com/2011/12/22/VIDE0tOb7LbbAcQsiTpDpZwf111222.shtml'
     )
-    expect(info.columnId).toBeTruthy()
-    const videos = info.listSource?.type === 'album'
-      ? await browse.getAlbumVideoList(info.listSource.id, '201112', info.listSource.serviceId)
-      : await browse.getColumnVideoList(info.listSource?.id || info.columnId, 1, '201112')
+    // Two real episodes with different TOPC IDs share one stable VIDA.
+    const newer = await browse.resolveColumnInfo('https://tv.cctv.com/2026/11/26/VIDEaKjcEN1vOOWe9jmkXhZX261126.shtml')
+    expect(info).toMatchObject({ kind: 'column', listSource: { type: 'album', id: 'VIDAehGOqwCIhbcWZB4isozH091102' } })
+    expect(newer).toMatchObject({ columnId: info.columnId, kind: 'column', listSource: info.listSource })
+    expect(newer.topicId).not.toBe(info.topicId)
+    const videos = await browse.getAlbumVideoList(info.columnId, '201112', info.serviceId)
     expect(videos.some(video => video.time.startsWith('2011-12'))).toBe(true)
   }, 60_000)
 
