@@ -83,7 +83,7 @@ describe('Resume 功能测试（真实 fs）', () => {
     expect(fs.existsSync(workDir)).toBe(false)
   })
 
-  it('预先写入 state.json 后，coordinator 只解密 pending segments', async () => {
+  it.each([[true, false], [false, false], [true, true]])('H5E 续传：时序标记 %s、同长度片源已变 %s', async (sourceTiming, changedSource) => {
     const job = makeJob({ savePath: path.join(tempDir, 'out.mp4') })
     const workDir = path.join(tempDir, '.cctvdl_guid-resume')
     fs.mkdirSync(workDir, { recursive: true })
@@ -95,8 +95,9 @@ describe('Resume 功能测试（真实 fs）', () => {
     }
     fs.writeFileSync(path.join(workDir, 'state.json'), JSON.stringify({
       guid: 'guid-resume',
-      segmentUrls: ['url0', 'url1', 'url2', 'url3', 'url4'],
+      segmentUrls: [changedSource ? 'other-quality' : 'url0', 'url1', 'url2', 'url3', 'url4'],
       completed: [0, 1, 2],
+      ...(sourceTiming ? { sourceTiming } : {}),
       pending: [3, 4]
     }))
 
@@ -112,6 +113,10 @@ describe('Resume 功能测试（真实 fs）', () => {
     // each carrying its ORIGINAL index so resumed files don't collide.
     const callArgs = (mockDecryptor.decryptAll as any).mock.calls[0]
     const passed: Array<{ index: number; url: string }> = callArgs[0]
+    if (!sourceTiming || changedSource) {
+      expect(passed.map(t => t.index)).toEqual([0, 1, 2, 3, 4])
+      return
+    }
     expect(passed).toHaveLength(2)
     expect(passed).toEqual(expect.arrayContaining([
       { index: 3, url: 'url3' },
@@ -175,6 +180,27 @@ describe('Resume 功能测试（真实 fs）', () => {
     const state = JSON.parse(fs.readFileSync(path.join(workDir, 'state.json'), 'utf-8'))
     expect(state.completed).toContain(0)
     expect(state.pending).toContain(1)
+  })
+
+  it('合并立即失败后重试，复用最后完成的分片', async () => {
+    const savePath = path.join(tempDir, 'out.mp4')
+    vi.mocked(mockDecryptor.decryptAll).mockImplementation(async (tasks, dir, progress) => {
+      for (const { index } of tasks) {
+        fs.writeFileSync(path.join(dir, `segment_${String(index).padStart(8, '0')}.mp4`), 'segment')
+        progress({ done: index + 1, total: tasks.length, completedIndex: index, bytes: 7, attempts: 1 })
+      }
+      return { completed: tasks.map(t => t.index), failed: [] }
+    })
+    vi.mocked(mockFinalizer.merge).mockRejectedValueOnce(new Error('merge failed'))
+    const coordinator = new DownloadCoordinator(mockApi, mockDecryptor, mockFinalizer)
+    for (const expected of ['Failed', 'Completed']) {
+      const job = makeJob({ savePath })
+      const finished = new Promise(resolve => coordinator.once('batchFinished', resolve))
+      coordinator.appendJobs([job])
+      await finished
+      expect(job.state).toBe(expected)
+    }
+    expect(vi.mocked(mockDecryptor.decryptAll).mock.calls[1][0]).toEqual([])
   })
 
   it('shutdown() 中断正在进行的下载', async () => {
@@ -243,7 +269,8 @@ describe('Resume 功能测试（真实 fs）', () => {
       guid: 'guid-resume',
       segmentUrls: ['url0', 'url1', 'url2', 'url3', 'url4'],
       completed: [0, 1],
-      pending: [2, 3, 4]
+      pending: [2, 3, 4],
+      sourceTiming: true
     }))
 
     const coordinator = new DownloadCoordinator(mockApi, mockDecryptor, mockFinalizer)

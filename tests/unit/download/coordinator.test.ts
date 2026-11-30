@@ -657,7 +657,6 @@ describe('DownloadCoordinator', () => {
         return output
       })
       mockFinalizer.merge = merge
-      mockFinalizer.mergeCopy = merge
       const job = makeJob({
         programName: 'Test programme', saveRoot: outDir,
         ...(source === 'cctvnews' ? { m3u8Url: 'https://res.example.com/foo.m3u8', sourceVideoIndex: 0 } : {})
@@ -682,7 +681,7 @@ describe('DownloadCoordinator', () => {
       }
     })
 
-    it('downloads segments directly and merges into a completed mp4', async () => {
+    it.each([false, true])('downloads plain segments and honours reencode=%s', async (reencode) => {
       const m3u8 = [
         '#EXTM3U',
         '#EXT-X-VERSION:3',
@@ -697,9 +696,8 @@ describe('DownloadCoordinator', () => {
       ])
       vi.stubGlobal('fetch', fetchMock.fn)
 
-      // Add mergeCopy alongside the existing merge mock
       const mergedOut = path.join(outDir, 'm3u8-merged.mp4')
-      ;(mockFinalizer as any).mergeCopy = vi.fn().mockImplementation(async () => {
+      mockFinalizer.merge = vi.fn().mockImplementation(async () => {
         fs.writeFileSync(mergedOut, 'final-bytes')
         return mergedOut
       })
@@ -710,7 +708,7 @@ describe('DownloadCoordinator', () => {
       const job: DownloadJob = {
         id: 'm3u8-1', guid: 'guid-m3u8', sourceUrl: 'https://x', title: 'M',
         savePath: path.join(outDir, 'out.mp4'), quality: 'auto', threadCount: 2,
-        reencode: false, state: 'Created', stage: 'None', progressPercent: 0,
+        reencode, state: 'Created', stage: 'None', progressPercent: 0,
         m3u8Url: 'https://res.example.com/v/foo.m3u8'
       }
       await runJobs([job])
@@ -726,8 +724,7 @@ describe('DownloadCoordinator', () => {
         'https://res.example.com/v/seg1.ts',
         'https://res.example.com/v/seg2.ts'
       ])
-      // mergeCopy was called (not merge) with the concat list + outputPath
-      expect((mockFinalizer as any).mergeCopy).toHaveBeenCalledTimes(1)
+      expect(mockFinalizer.merge).toHaveBeenCalledWith('/tmp/concat.txt', job.savePath, reencode, expect.any(AbortSignal))
       // Job transitioned to Completed with outputPath set
       expect(finished).toHaveBeenCalledWith(expect.objectContaining({ id: 'm3u8-1', state: 'Completed', outputPath: mergedOut }))
     })
@@ -744,9 +741,9 @@ describe('DownloadCoordinator', () => {
       fs.mkdirSync(workDir)
       fs.writeFileSync(path.join(workDir, 'segment_00000000.mp4'), 'first')
       fs.writeFileSync(path.join(workDir, 'state.json'), JSON.stringify({
-        guid, segmentUrls: ['old-1', 'old-2'], completed: [0], pending: [1]
+        guid, segmentUrls: ['https://res.example.com/v/seg1.ts', 'https://res.example.com/v/seg2.ts'], completed: [0], pending: [1]
       }))
-      ;(mockFinalizer as any).mergeCopy = writeOut('m3u8-resumed.mp4')
+      mockFinalizer.merge = writeOut('m3u8-resumed.mp4')
 
       await runJobs([{
         id: 'm3u8-resume', guid, sourceUrl: 'https://x', title: 'M',
@@ -766,7 +763,6 @@ describe('DownloadCoordinator', () => {
         { match: u => u.endsWith('.m3u8'), body: '', ok: false, status: 404 }
       ])
       vi.stubGlobal('fetch', fetchMock.fn)
-      ;(mockFinalizer as any).mergeCopy = vi.fn()
 
       const finished = vi.fn()
       coordinator.on('jobFinished', finished)
@@ -783,7 +779,7 @@ describe('DownloadCoordinator', () => {
         id: 'm3u8-err', state: 'Failed',
         errorMessage: expect.stringContaining('HTTP 404')
       }))
-      expect((mockFinalizer as any).mergeCopy).not.toHaveBeenCalled()
+      expect(mockFinalizer.merge).not.toHaveBeenCalled()
     })
 
     it('marks job Failed when a segment fetch fails', async () => {
@@ -794,7 +790,6 @@ describe('DownloadCoordinator', () => {
         { match: u => u.includes('seg2.ts'), body: Buffer.from('ok-seg2') }
       ])
       vi.stubGlobal('fetch', fetchMock.fn)
-      ;(mockFinalizer as any).mergeCopy = vi.fn()
 
       const finished = vi.fn()
       coordinator.on('jobFinished', finished)
@@ -811,7 +806,7 @@ describe('DownloadCoordinator', () => {
         id: 'm3u8-seg', state: 'Failed',
         errorMessage: expect.stringContaining('segment 0 failed')
       }))
-      expect((mockFinalizer as any).mergeCopy).not.toHaveBeenCalled()
+      expect(mockFinalizer.merge).not.toHaveBeenCalled()
     })
   })
 

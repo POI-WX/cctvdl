@@ -4,7 +4,7 @@ import path from 'path'
 import PQueue from 'p-queue'
 import type { DownloadJob, JobState, DownloadProgress, BatchResult, HistoryEntry } from '../../shared/types'
 import type { CctvApiService } from '../api/cctv'
-import { parseSegmentUrls } from '../api/cctv'
+import { parseSegmentUrls, playlistTimeline } from '../api/cctv'
 import { createResilientFetch, uaInit } from '../api/http'
 import type { SegmentDecryptor, ProgressInfo } from './decryptor'
 import { segmentFileName } from './decryptor'
@@ -35,6 +35,26 @@ interface StateFile {
   completed: number[]
   pending: number[]
   encrypted?: boolean
+  sourceTiming?: boolean
+}
+
+function hasSameSegments(state: StateFile, urls: string[]): boolean {
+  // A refreshed playlist can have the same length but point to a different
+  // quality or edit. A signed URL change conservatively starts a fresh batch.
+  return Array.isArray(state.segmentUrls) && state.segmentUrls.length === urls.length
+    && state.segmentUrls.every((url, index) => url === urls[index])
+}
+
+// Keep the existing disk names so previously downloaded clear TS segments can
+// be reused. H5E cache compatibility is checked before entering this function.
+function reusableIndices(workDir: string, state: StateFile): number[] {
+  return state.completed.filter(i => {
+    if (!Number.isInteger(i) || i < 0 || i >= state.segmentUrls.length) return false
+    const target = path.join(workDir, segmentFileName(i))
+    try {
+      return fs.statSync(target).size > 0
+    } catch { return false }
+  })
 }
 
 interface HistoryStore {
@@ -262,13 +282,16 @@ export class DownloadCoordinator extends EventEmitter {
 
       const stateFile = this.loadState(workDir)
       let completedIndices: number[] = []
+      // Pre-fix encrypted MP4 intermediates have already lost their source clocks.
+      // Clear TS caches retain those clocks and can still be resumed unchanged.
       if (stateFile && stateFile.guid === job.guid && (stateFile.encrypted ?? true) === encrypted
-        && Array.isArray(stateFile.segmentUrls) && stateFile.segmentUrls.length === segments.length) {
-        completedIndices = (stateFile.completed || []).filter((i) => {
-          if (i < 0 || i >= segments.length) return false
-          const segPath = path.join(workDir, segmentFileName(i))
-          try { return fs.statSync(segPath).size > 0 } catch { return false }
-        })
+        && (!encrypted || stateFile.sourceTiming === true)
+        && hasSameSegments(stateFile, segments) && Array.isArray(stateFile.completed)) {
+        completedIndices = reusableIndices(workDir, stateFile)
+      } else if (stateFile) {
+        // Retire the old manifest before overwriting files. A crash during
+        // the first replacement must not resurrect cached indices from it.
+        fs.rmSync(path.join(workDir, 'state.json'), { force: true })
       }
       const completedSet = new Set(completedIndices)
       const pendingIndices = segments.map((_, i) => i).filter((i) => !completedSet.has(i))
@@ -309,7 +332,7 @@ export class DownloadCoordinator extends EventEmitter {
           }
           job.progressPercent = totalSegments > 0 ? Math.round((completedCount / totalSegments) * DOWNLOAD_PHASE_MAX_PCT) : 0
           emitJobProgress()
-          saveJobState(workDir, { guid: job.guid, segmentUrls: segments, completed, pending, encrypted })
+          saveJobState(workDir, { guid: job.guid, segmentUrls: segments, completed, pending, encrypted, sourceTiming: encrypted })
         },
         abort.signal,
         Math.max(1, Math.floor(job.threadCount / this.concurrentVideos))
@@ -329,12 +352,15 @@ export class DownloadCoordinator extends EventEmitter {
         return
       }
 
+      // A failed or interrupted merge retries from these files. Persist even
+      // the final debounced completion before opening the merge input.
+      flushJobState(workDir)
       this.transition(job, 'Merging')
       job.stage = 'MergingShards'
       job.progressPercent = MERGE_START_PCT
       emitJobProgress(true)
 
-      const listPath = this.finalizer.writeConcatList(workDir, segments.length)
+      const listPath = this.finalizer.writeConcatList(workDir, segments.length, result.timeline)
       const outputPath = ensureMp4Extension(job.savePath)
       logger.debug(`[${job.guid}] merging ${segments.length} segments → ${outputPath} (reencode=${job.reencode})`)
       const finalPath = await this.finalizer.merge(listPath, outputPath, job.reencode, abort.signal)
@@ -369,7 +395,7 @@ export class DownloadCoordinator extends EventEmitter {
    *   - No CctvApiService.resolveSegmentUrls call — we already have the variant URL
    *   - No SegmentDecryptor — segments are plain (no EXT-X-KEY)
    *   - Direct HTTP GET per segment, streamed to disk with segmentFileName naming
-   *   - Same Finalizer.mergeCopy + history + state machine as the regular flow
+   *   - Same merge mode, history and state machine as the regular flow
    */
   private async executeM3u8UrlJob(job: DownloadJob, abort: AbortController): Promise<void> {
     const workDir = path.join(path.dirname(job.savePath), `.cctvdl_${job.guid}`)
@@ -395,15 +421,10 @@ export class DownloadCoordinator extends EventEmitter {
       if (abort.signal.aborted) { this.markCancelled(job); return }
 
       const stateFile = this.loadState(workDir)
-      const completedSet = new Set(
-        stateFile && stateFile.guid === job.guid && Array.isArray(stateFile.segmentUrls)
-          && Array.isArray(stateFile.completed) && stateFile.segmentUrls.length === segmentUrls.length
-          ? stateFile.completed.filter(i => {
-              const p = path.join(workDir, segmentFileName(i))
-              try { return i >= 0 && i < segmentUrls.length && fs.statSync(p).size > 0 } catch { return false }
-            })
-          : []
-      )
+      const canResume = stateFile && stateFile.guid === job.guid && stateFile.encrypted !== true
+        && Array.isArray(stateFile.completed) && hasSameSegments(stateFile, segmentUrls)
+      if (stateFile && !canResume) fs.rmSync(path.join(workDir, 'state.json'), { force: true })
+      const completedSet = new Set(canResume ? reusableIndices(workDir, stateFile) : [])
       for (let i = 0; i < segmentUrls.length; i++) {
         segments.push({ index: i, status: completedSet.has(i) ? 'completed' : 'pending' })
       }
@@ -412,7 +433,7 @@ export class DownloadCoordinator extends EventEmitter {
       const saveState = () => {
         const completed = segments.filter(s => s.status === 'completed').map(s => s.index)
         const pending = segments.filter(s => s.status !== 'completed').map(s => s.index)
-        try { fs.writeFileSync(path.join(workDir, 'state.json'), JSON.stringify({ guid: job.guid, segmentUrls, completed, pending }), 'utf-8') } catch { /* best effort */ }
+        try { fs.writeFileSync(path.join(workDir, 'state.json'), JSON.stringify({ guid: job.guid, segmentUrls, completed, pending, encrypted: false }), 'utf-8') } catch { /* best effort */ }
       }
 
       logger.debug(`[${job.guid}] cctvnews m3u8: ${totalSegments} segments, starting download`)
@@ -461,16 +482,16 @@ export class DownloadCoordinator extends EventEmitter {
         return
       }
 
-      // Phase 3: merge via ffmpeg stream-copy concat
+      // Phase 3: merge from the local media timeline
       this.transition(job, 'Merging')
       job.stage = 'MergingShards'
       job.progressPercent = MERGE_START_PCT
       emitJobProgress(true)
 
-      const listPath = this.finalizer.writeConcatList(workDir, segmentUrls.length)
+      const listPath = this.finalizer.writeConcatList(workDir, segmentUrls.length, playlistTimeline(m3u8Text))
       const outputPath = ensureMp4Extension(job.savePath)
       logger.debug(`[${job.guid}] merging ${segmentUrls.length} cctvnews segments → ${outputPath}`)
-      const finalPath = await this.finalizer.mergeCopy(listPath, outputPath, abort.signal)
+      const finalPath = await this.finalizer.merge(listPath, outputPath, job.reencode, abort.signal)
       this.assertNonEmptyOutput(finalPath)
 
       if (abort.signal.aborted) {

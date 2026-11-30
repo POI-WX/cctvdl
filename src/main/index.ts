@@ -53,7 +53,7 @@ function runPackagedSmokeTest(): void {
 
   const ffmpeg = bundledFfmpegPath()
   if (!ffmpeg || !fs.existsSync(ffmpeg)) throw new Error('bundled ffmpeg is missing')
-  for (const file of ['decrypt-wrapper.js', 'decrypt.js', 'cctv_wasm.js']) {
+  for (const file of ['decrypt-wrapper.js', 'source-timing.js', 'decrypt.js', 'cctv_wasm.js']) {
     if (!fs.existsSync(getResourcePath('decrypt', file))) {
       throw new Error(`packaged decrypt resource is missing: ${file}`)
     }

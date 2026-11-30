@@ -12,6 +12,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { spawn, spawnSync } from 'child_process'
+import { createHash } from 'node:crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -20,6 +21,8 @@ import { BrowseService } from '../../src/main/api/browse'
 import { SegmentDecryptor, type DecryptFn } from '../../src/main/download/decryptor'
 import { Finalizer } from '../../src/main/download/finalizer'
 import { ffmpegPath } from '../../src/main/download/ffmpeg'
+
+const sportsFrameCount = 7267
 
 // Decrypt via the real Electron binary (require('electron') returns its path in
 // node). Passing CCTVDL_FFMPEG exercises the real ffmpeg redirect, so decrypt.js
@@ -42,15 +45,21 @@ function makeRealDecrypt(): DecryptFn {
     })
 }
 
-// Resolve segments, decrypt the first 2, merge, and assert a playable file.
-async function runDecryptMergeTest(guid: string, quality: string, label: string) {
+// Other smoke tests sample two segments. Issue #3 checks every frame through
+// the final short segment; a per-segment frame loss can accumulate silently.
+async function runDecryptMergeTest(guid: string, quality: string, label: string, checkFrameTiming = false) {
   const api = new CctvApiService()
   const resolved = await api.resolveSegmentUrls(guid, quality as any)
   expect(resolved.segmentUrls.length).toBeGreaterThan(0)
 
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `cctvdl-${label}-`))
   try {
-    const tasks = resolved.segmentUrls.slice(0, 2).map((url, index) => ({ index, url }))
+    if (checkFrameTiming) {
+      expect(resolved.encrypted).toBe(true)
+      expect(resolved.segmentUrls).toHaveLength(30)
+    }
+    const urls = checkFrameTiming ? resolved.segmentUrls : resolved.segmentUrls.slice(0, 2)
+    const tasks = urls.map((url, index) => ({ index, url }))
     const decryptor = new SegmentDecryptor(makeRealDecrypt(), 2)
     const result = resolved.encrypted
       ? await decryptor.decryptAll(tasks, workDir, () => {})
@@ -59,7 +68,7 @@ async function runDecryptMergeTest(guid: string, quality: string, label: string)
     expect(result.completed.length).toBe(tasks.length)
 
     const finalizer = new Finalizer()
-    const listPath = finalizer.writeConcatList(workDir, tasks.length)
+    const listPath = finalizer.writeConcatList(workDir, tasks.length, resolved.timeline?.slice(0, tasks.length))
     const out = path.join(workDir, 'merged.mp4')
     const finalPath = await finalizer.merge(listPath, out, false)
 
@@ -68,10 +77,41 @@ async function runDecryptMergeTest(guid: string, quality: string, label: string)
 
     // Playability check using the bundled ffmpeg: decode the whole file to the
     // null muxer (exit 0 → decodes cleanly) and confirm it reports a real
-    // duration. (Benign remux warnings like non-monotonic DTS are expected and
-    // don't affect validity, so we don't fail on stderr content.)
+    // duration. For the sports regression, also check the decoded frame timing.
     const probe = spawnSync(ffmpegPath(), ['-i', finalPath, '-f', 'null', '-'], { encoding: 'utf-8' })
     expect(probe.status).toBe(0)
+    if (checkFrameTiming) {
+      // A decoder can substitute best-effort timestamps. Inspect the lossless
+      // MP4 packets before decoding: v0.6.6 flattened PTS to DTS here, even
+      // though its DTS values were monotonic and all frames were present.
+      const copy = spawnSync(ffmpegPath(), ['-v', 'error', '-copyts', '-i', finalPath,
+        '-map', '0:v:0', '-c:v', 'copy', '-f', 'framecrc', '-'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 })
+      expect(copy.status).toBe(0)
+      const timeBase = copy.stdout.match(/^#tb 0: (\d+)\/(\d+)/m)
+      expect(timeBase).not.toBeNull()
+      const scale = 90000 * Number(timeBase![1]) / Number(timeBase![2])
+      const packetPts = copy.stdout.split('\n').filter(line => /^0,/.test(line))
+        .map(line => Math.round(Number(line.split(',')[2]) * scale))
+      expect(packetPts).toHaveLength(sportsFrameCount)
+      // Golden value captured from the original TS PES headers, in decode
+      // order. Only the timeline origin may move during stream-copy remuxing.
+      const relative = packetPts.map(p => p - packetPts[0])
+      expect(relative.slice(0, 3)).toEqual([0, 7200, 3600])
+      expect(createHash('sha256').update(relative.join(',')).digest('hex')).toBe(
+        '041c61c32cc3b438215c2e643021124573b471c961390565b0eb7f2d8795d5e9')
+      const compatible = await finalizer.merge(listPath, path.join(workDir, 'compatible.mp4'), true)
+      for (const file of [finalPath, compatible]) {
+        const decode = spawnSync(ffmpegPath(), ['-v', 'warning', '-xerror', '-i', file, '-map', '0:v:0',
+          '-fps_mode', 'passthrough', '-enc_time_base:v', '1:90000', '-f', 'framecrc', '-'],
+        { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 })
+        expect(decode.status).toBe(0)
+        expect(decode.stderr).not.toMatch(/non[- ]monoton\w*|non monotonically/i)
+        expect(decode.stdout).toContain('#tb 0: 1/90000')
+        const pts = decode.stdout.split('\n').filter(line => /^0,/.test(line)).map(line => Number(line.split(',')[2]))
+        // Source clock: 90 kHz, 25 fps, including all 29 segment boundaries.
+        expect(pts).toEqual(Array.from({ length: sportsFrameCount }, (_, i) => i * 3600))
+      }
+    }
     const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(probe.stderr || '')
     expect(m).not.toBeNull()
     const seconds = m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + parseFloat(m[3]) : 0
@@ -82,6 +122,13 @@ async function runDecryptMergeTest(guid: string, quality: string, label: string)
 }
 
 describe('end-to-end pipeline', () => {
+  it('CCTV-5 体育集锦合并后解码时间戳递增（#3）', async () => {
+    const video = await new BrowseService().resolveSingleVideo(
+      'https://sports.cctv.com/2026/11/14/VIDEQWpaySRKfm1S504QJaxj261114.shtml')
+    expect(video.guid).toBe('26faa8cb8f834f8583e9ed34ae64610a')
+    await runDecryptMergeTest(video.guid, 'auto', 'sports-timing', true)
+  }, 600_000)
+
   it('resolves, decrypts 2 segments, and merges into a playable file', async () => {
     const browse = new BrowseService()
 

@@ -339,7 +339,8 @@ describe('CctvApiService', () => {
         .mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('#EXTM3U\n#EXTINF:10,\nclear-1.ts') })
       const result = await new CctvApiService(mockFetch).resolveSegmentUrls('cctv16', 'auto')
       expect(result).toEqual({
-        segmentUrls: ['https://media.example/asp/hls/4000/video/clear-1.ts'], encrypted: false
+        segmentUrls: ['https://media.example/asp/hls/4000/video/clear-1.ts'], encrypted: false,
+        timeline: [{ duration: 10, discontinuity: false }]
       })
       expect(mockFetch).toHaveBeenCalledTimes(2)
     })

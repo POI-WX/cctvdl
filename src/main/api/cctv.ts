@@ -34,8 +34,32 @@ export interface HLSVariant {
 export interface ResolveResult {
   segmentUrls: string[]
   encrypted: boolean
+  timeline?: SegmentTiming[]
   estimatedBandwidth?: number
   durationSeconds?: number
+}
+
+export interface SegmentTiming {
+  duration: number
+  discontinuity: boolean
+}
+
+export function playlistTimeline(text: string): SegmentTiming[] | undefined {
+  const timeline: SegmentTiming[] = []
+  let discontinuity = false
+  let duration = NaN
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (line === '#EXT-X-DISCONTINUITY') discontinuity = true
+    else if (line.startsWith('#EXTINF:')) duration = Number(line.slice(8).split(',')[0])
+    else if (line && !line.startsWith('#')) {
+      if (!Number.isFinite(duration) || duration <= 0) return undefined
+      timeline.push({ duration, discontinuity })
+      discontinuity = false
+      duration = NaN
+    }
+  }
+  return timeline
 }
 
 export interface CctvMediaInfo {
@@ -235,7 +259,7 @@ export class CctvApiService {
 
   private async resolvePlaylist(
     streamUrl: string, quality: Quality, signal?: AbortSignal
-  ): Promise<Pick<ResolveResult, 'segmentUrls' | 'estimatedBandwidth' | 'durationSeconds'>> {
+  ): Promise<Pick<ResolveResult, 'segmentUrls' | 'timeline' | 'estimatedBandwidth' | 'durationSeconds'>> {
     const playlistResp = await this.fetch(streamUrl, uaInit(signal))
     if (!playlistResp.ok) throw new Error(`HTTP ${playlistResp.status} fetching playlist`)
     const playlistText = await playlistResp.text()
@@ -245,7 +269,7 @@ export class CctvApiService {
     // if they were media segments.
     const isMediaPlaylist = /^\s*#EXTINF:/m.test(playlistText)
     const isMasterPlaylist = /^\s*#EXT-X-STREAM-INF:/m.test(playlistText)
-    if (isMediaPlaylist && !isMasterPlaylist) return { segmentUrls: parseSegmentUrls(playlistText, baseUrl) }
+    if (isMediaPlaylist && !isMasterPlaylist) return { segmentUrls: parseSegmentUrls(playlistText, baseUrl), timeline: playlistTimeline(playlistText) }
 
     const maxBw = QUALITY_MAP[quality] ?? Infinity
     const variant = CCTVHLSBestParser.best(playlistText, baseUrl, maxBw)
@@ -259,6 +283,7 @@ export class CctvApiService {
     const estimatedBandwidth = variant.averageBandwidth || variant.bandwidth
     return {
       segmentUrls,
+      timeline: playlistTimeline(variantText),
       ...(durationSeconds != null && estimatedBandwidth > 0
         ? { durationSeconds, estimatedBandwidth }
         : {})
