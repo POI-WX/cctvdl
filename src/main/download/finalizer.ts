@@ -2,7 +2,7 @@ import { spawn as cpSpawn } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { segmentFileName } from './decryptor'
-import { ffmpegPath } from './ffmpeg'
+import { ffmpegChildEnv, ffmpegPath } from './ffmpeg'
 import type { SegmentTiming } from '../api/cctv'
 
 function localHlsPeriods(workDir: string, timeline: SegmentTiming[]): string {
@@ -48,6 +48,7 @@ export type SpawnFn = (bin: string, args: string[], signal?: AbortSignal) => Pro
 function defaultSpawn(bin: string, args: string[], signal?: AbortSignal): Promise<{ exitCode: number; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = cpSpawn(bin, args, {
+      env: ffmpegChildEnv(bin),
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments: false
@@ -59,8 +60,12 @@ function defaultSpawn(bin: string, args: string[], signal?: AbortSignal): Promis
     const onAbort = () => child.kill()
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort, { once: true })
-    child.once('close', (code) => {
+    child.once('close', (code, terminationSignal) => {
       signal?.removeEventListener('abort', onAbort)
+      if (terminationSignal) {
+        reject(new Error(`ffmpeg terminated by ${terminationSignal}: ${stderr.slice(-500)}`))
+        return
+      }
       resolve({ exitCode: code ?? 1, stderr })
     })
     child.once('error', reject)

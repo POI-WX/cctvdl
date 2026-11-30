@@ -24,3 +24,14 @@ export function bundledFfmpegPath(): string | null {
 export function ffmpegPath(): string {
   return bundledFfmpegPath() ?? 'ffmpeg'
 }
+
+export function ffmpegChildEnv(binary: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  // The bundled Linux x64 FFmpeg can crash converting TS service names with
+  // the host gconv cache. Setting GCONV_PATH to '' (rather than omitting it)
+  // bypasses the cache for this child. The tested arm64 build needs no override.
+  if (process.platform === 'linux' && process.arch === 'x64' && !process.env.FFMPEG_BIN
+    && env.GCONV_PATH === undefined && binary === bundledFfmpegPath()) {
+    return { ...env, GCONV_PATH: '' }
+  }
+  return env
+}

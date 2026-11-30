@@ -2,7 +2,7 @@ import path from 'path'
 import fs from 'fs'
 import { spawn } from 'child_process'
 import PQueue from 'p-queue'
-import { ffmpegPath } from './ffmpeg'
+import { ffmpegChildEnv, ffmpegPath } from './ffmpeg'
 import { createResilientFetch, type Fetcher, uaInit } from '../api/http'
 
 export type DecryptFn = (segmentUrl: string, outputPath: string) => Promise<void>
@@ -34,14 +34,14 @@ export function createDefaultDecrypt(timeoutMs: number = DEFAULT_DECRYPT_TIMEOUT
       const child = spawn(electronExec, [path.join(decryptDir, 'decrypt-wrapper.js'), segmentUrl, outputPath], {
         cwd: decryptDir,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
+        env: ffmpegChildEnv(bundledFfmpeg, {
           // Minimal environment: only what the child needs.
           // Spreading process.env would forward NODE_OPTIONS, debug flags, etc.
           ELECTRON_RUN_AS_NODE: '1',
           PATH: process.env['PATH'] ?? '',
           // Redirect decrypt.js's bare `ffmpeg` calls to the bundled binary.
           CCTVDL_FFMPEG: bundledFfmpeg
-        },
+        }),
         windowsHide: true
       })
 

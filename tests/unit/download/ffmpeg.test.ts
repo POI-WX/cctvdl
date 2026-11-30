@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { bundledFfmpegPath, ffmpegPath } from '../../../src/main/download/ffmpeg'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { bundledFfmpegPath, ffmpegChildEnv, ffmpegPath } from '../../../src/main/download/ffmpeg'
 
 describe('ffmpegPath', () => {
   it('resolves a non-empty path string', () => {
@@ -26,5 +26,26 @@ describe('ffmpegPath', () => {
     // the archive. (No-op in dev, but the invariant must hold everywhere.)
     const p = ffmpegPath()
     expect(p.includes('app.asar' + require('path').sep)).toBe(false)
+  })
+})
+
+describe('Linux TS reader environment', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it.each(['x64', 'arm64'] as const)('limits the cache workaround to the affected architecture (%s)', arch => {
+    vi.stubEnv('FFMPEG_BIN', undefined)
+    const binary = ffmpegPath()
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' }, arch: { value: arch } }))
+    const env = { PATH: '/usr/bin' }
+    expect(ffmpegChildEnv(binary, env)).toEqual(arch === 'x64' ? { ...env, GCONV_PATH: '' } : env)
+    expect(env).not.toHaveProperty('GCONV_PATH')
+    const custom = { ...env, GCONV_PATH: '/custom/gconv' }
+    expect(ffmpegChildEnv(binary, custom)).toBe(custom)
+    expect(ffmpegChildEnv('/custom/ffmpeg', env)).toBe(env)
+    vi.stubEnv('FFMPEG_BIN', binary)
+    expect(ffmpegChildEnv(binary, env)).toBe(env)
   })
 })

@@ -20,7 +20,7 @@ import { CctvApiService } from '../../src/main/api/cctv'
 import { BrowseService } from '../../src/main/api/browse'
 import { SegmentDecryptor, type DecryptFn } from '../../src/main/download/decryptor'
 import { Finalizer } from '../../src/main/download/finalizer'
-import { ffmpegPath } from '../../src/main/download/ffmpeg'
+import { ffmpegChildEnv, ffmpegPath } from '../../src/main/download/ffmpeg'
 
 const sportsFrameCount = 7267
 
@@ -30,12 +30,13 @@ const sportsFrameCount = 7267
 function makeRealDecrypt(): DecryptFn {
   const electronPath = require('electron') as string
   const jsDir = path.resolve(__dirname, '../../resources/decrypt')
+  const ffmpeg = ffmpegPath()
   return (url: string, out: string) =>
     new Promise<void>((resolve, reject) => {
       const child = spawn(electronPath, [path.join(jsDir, 'decrypt-wrapper.js'), url, out], {
         cwd: jsDir,
         stdio: ['ignore', 'ignore', 'pipe'],
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', CCTVDL_FFMPEG: ffmpegPath() },
+        env: { ...ffmpegChildEnv(ffmpeg), ELECTRON_RUN_AS_NODE: '1', CCTVDL_FFMPEG: ffmpeg },
         windowsHide: true
       })
       let err = ''

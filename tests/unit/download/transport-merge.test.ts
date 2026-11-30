@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { playlistTimeline } from '../../../src/main/api/cctv'
 import { segmentFileName } from '../../../src/main/download/decryptor'
 import { Finalizer } from '../../../src/main/download/finalizer'
-import { ffmpegPath } from '../../../src/main/download/ffmpeg'
+import { ffmpegChildEnv, ffmpegPath } from '../../../src/main/download/ffmpeg'
 
 describe('plain TS merge', () => {
   let dir: string
@@ -55,7 +55,7 @@ describe('plain TS merge', () => {
       path.join(dir, 'variable.mp4'), reencode)
     const displayTimes = (input: string) => {
       const { stderr, status } = spawnSync(ff,
-        ['-loglevel', 'info', '-i', input, '-vf', 'showinfo', '-f', 'null', '-'], { encoding: 'utf8' })
+        ['-loglevel', 'info', '-i', input, '-vf', 'showinfo', '-f', 'null', '-'], { encoding: 'utf8', env: ffmpegChildEnv(ff) })
       expect(status).toBe(0)
       const times = Array.from(String(stderr).matchAll(/\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:([-\d.]+)/g), m => Number(m[1]))
       return times.slice(1).map((t, i) => Math.round(1000 * (t - times[i])))
